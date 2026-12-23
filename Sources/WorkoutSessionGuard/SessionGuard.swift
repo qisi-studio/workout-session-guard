@@ -39,7 +39,7 @@ public enum Outcome<Snapshot: Codable & Sendable>: Sendable {
     /// `replaced` is an earlier session whose `end` never arrived. Offer to save it; do not drop it.
     case started(ActiveSession<Snapshot>, replaced: ActiveSession<Snapshot>?)
     case updated(ActiveSession<Snapshot>)
-    /// Store the session, then send `ack` back.
+    /// Store the session, call `markSaved`, then send `ack` back.
     case ended(ActiveSession<Snapshot>)
     /// Nothing changed, in memory or on disk. If `ack` is set, the earlier acknowledgement was
     /// probably lost: check that your history holds the session, store it if not, then send `ack`.
@@ -58,6 +58,7 @@ public actor SessionGuard<Snapshot: Codable & Sendable> {
     struct State: Codable {
         var active: ActiveSession<Snapshot>?
         var closed: [UUID: Closed] = [:]
+        var unsaved: [ActiveSession<Snapshot>] = []
         var newestStart: Date?
     }
 
@@ -78,6 +79,20 @@ public actor SessionGuard<Snapshot: Codable & Sendable> {
     }
 
     public var active: ActiveSession<Snapshot>? { state.active }
+
+    /// Closed sessions the app has not confirmed as stored, oldest first: finished here, finished
+    /// on the other device, or replaced by a newer one. Check this at launch, since the app may
+    /// have crashed between closing a session and storing it.
+    public var unsaved: [ActiveSession<Snapshot>] { state.unsaved }
+
+    /// Call this after your history holds the session (or the user chose to discard it).
+    /// Until then the backup file keeps it.
+    public func markSaved(_ sessionID: UUID) throws {
+        guard state.unsaved.contains(where: { $0.sessionID == sessionID }) else { return }
+        var next = state
+        next.unsaved.removeAll { $0.sessionID == sessionID }
+        try commit(next)
+    }
 
     // MARK: Messages from the other device
 
@@ -163,6 +178,7 @@ public actor SessionGuard<Snapshot: Codable & Sendable> {
         try commit(next)
     }
 
+    /// Store the returned session, then call `markSaved`.
     public func finishLocal(now: Date = Date()) throws -> ActiveSession<Snapshot> {
         let session = try localSession()
         var next = state
@@ -181,6 +197,7 @@ public actor SessionGuard<Snapshot: Codable & Sendable> {
 
     private func close(_ session: ActiveSession<Snapshot>, in next: inout State, now: Date) {
         next.active = nil
+        next.unsaved.append(session)
         next.closed[session.sessionID] = Closed(startedAt: session.startedAt, epoch: session.epoch,
                                                 sequence: session.sequence)
         // Older entries can go: `maxStartAge` already blocks their `start`.

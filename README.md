@@ -27,11 +27,12 @@ let sessionGuard = try SessionGuard<WorkoutSnapshot>(fileURL: backupURL)
 
 switch try await sessionGuard.receive(message) {
 case .started(let session, let replaced):   // `replaced`: an earlier workout whose end never arrived
-    show(session); if let replaced { offerToSave(replaced) }
+    show(session); if let replaced { offerToSave(replaced) }   // then markSaved(replaced.sessionID)
 case .updated(let session):
     show(session)
 case .ended(let session):
     try saveToHistory(session)              // make this idempotent by session ID
+    try await sessionGuard.markSaved(session.sessionID)
     send(session.ack)
 case .rejected(_, let ack?):                // our first ack was probably lost
     try saveToHistoryIfMissing(message)
@@ -47,6 +48,17 @@ Taking over, from a button the user taps:
 let session = try await sessionGuard.takeOver()
 try await sessionGuard.updateLocal(newSnapshot)
 let finished = try await sessionGuard.finishLocal()
+try saveToHistory(finished)
+try await sessionGuard.markSaved(finished.sessionID)
+```
+
+A closed session stays in the backup file until `markSaved`. At launch, store whatever a crash left behind:
+
+```swift
+for session in await sessionGuard.unsaved {
+    try saveToHistory(session)
+    try await sessionGuard.markSaved(session.sessionID)
+}
 ```
 
 On the recording device, keep finished sessions in a `SessionOutbox` and pass it each ack.

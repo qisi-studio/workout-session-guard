@@ -114,6 +114,35 @@ func rejection(_ outcome: Outcome<[String]>) -> Rejection? {
         else { Issue.record("late end was acknowledged"); return }
     }
 
+    @Test func finishedSessionSurvivesACrashUntilMarkedSaved() async throws {
+        let g = try f.make()
+        _ = try await g.receive(msg(.start, a, seq: 0, at: 0, ["1"]), now: t0)
+        _ = try await g.takeOver(now: t0 + 60)
+        try await g.updateLocal(["1", "2"])
+        _ = try await g.finishLocal(now: t0 + 90)
+
+        let restarted = try f.make()   // crashed before the app stored it
+        #expect(await restarted.active == nil)
+        #expect(await restarted.unsaved.map(\.snapshot) == [["1", "2"]])
+        try await restarted.markSaved(b)
+        #expect(await restarted.unsaved.count == 1)
+        try await restarted.markSaved(a)
+        #expect(await (try f.make()).unsaved.isEmpty)
+    }
+
+    @Test func replacedAndRemotelyEndedSessionsSurviveACrash() async throws {
+        let g = try f.make()
+        _ = try await g.receive(msg(.start, a, seq: 0, at: 0, ["kept"]), now: t0)
+        _ = try await g.receive(msg(.start, b, start: 50, seq: 0, at: 50), now: t0 + 50)
+        let end = msg(.end, b, start: 50, seq: 1, at: 70, ["done"])
+        _ = try await g.receive(end, now: t0 + 70)
+        _ = try await g.receive(end, now: t0 + 71)
+
+        let restarted = try f.make()
+        #expect(await restarted.unsaved.map(\.sessionID) == [a, b])
+        #expect(await restarted.unsaved.map(\.snapshot) == [["kept"], ["done"]])
+    }
+
     @Test func failedSaveChangesNothing() async throws {
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent("no-\(UUID())/state.json")
         let g = try SessionGuard<[String]>(fileURL: missing)
